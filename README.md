@@ -217,17 +217,20 @@ This project builds upon and extends prior work in:
    pip install -r requirements.txt
    ```
 
-2. **Run the Orchestrator (backend)**
+2. **Environment (optional, for chat/forecast)**  
+   Copy `.env.example` to `.env` and set `GROQ_API_KEY` (get one at [Groq Console](https://console.groq.com/)).
+
+3. **Run the Orchestrator (backend)**
    ```bash
    python -m uvicorn neurocast_dt.orchestrator.service:app --host 0.0.0.0 --port 8000
    ```
 
-3. **Run the Dashboard (frontend)**
+4. **Run the Dashboard (frontend)**
    ```bash
    cd neurocast_dt/dashboard && npm install && npm run dev
    ```
 
-4. **Explore documentation**
+5. **Explore documentation**
    - [NOVELTY.md](neurocast_dt/docs/NOVELTY.md)  
    - [LITERATURE.md](neurocast_dt/docs/LITERATURE.md)  
    - [PATENT_NOTES.md](neurocast_dt/docs/PATENT_NOTES.md)  
