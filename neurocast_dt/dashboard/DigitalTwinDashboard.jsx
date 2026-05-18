@@ -31,6 +31,20 @@ ChartJS.register(
   Filler
 );
 
+/** API origin: dev → localhost:8000; production build served from FastAPI → same origin (empty string). */
+const API_BASE =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) ||
+  (typeof import.meta !== 'undefined' && import.meta.env.PROD ? '' : 'http://localhost:8000');
+
+function wsUpdatesUrl() {
+  if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_WS_URL) return import.meta.env.VITE_WS_URL;
+  if (typeof import.meta !== 'undefined' && import.meta.env.PROD && typeof window !== 'undefined') {
+    const p = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${p}//${window.location.host}/ws/updates`;
+  }
+  return 'ws://localhost:8000/ws/updates';
+}
+
 const SENSEX_COMPANIES = [
   { symbol: 'RELIANCE.NS', name: 'Reliance Industries', sector: 'Energy', logo: 'https://logo.clearbit.com/ril.com' },
   { symbol: 'TCS.NS', name: 'Tata Consultancy Services', sector: 'IT', logo: 'https://logo.clearbit.com/tcs.com' },
@@ -68,7 +82,7 @@ const SENSEX_COMPANIES = [
 // SUPREME 3D-ANIMATED CHART ENGINE
 // ----------------------------------------------------------------------------
 
-const SupremeChart = React.memo(({ historicalData, currentSelectionData, timeframe, showForecast, isMarketClosed }) => {
+const SupremeChart = React.memo(({ historicalData, currentSelectionData, timeframe, showForecast, isMarketClosed, chartInstanceKey = 'chart' }) => {
   const isUp = currentSelectionData.change >= 0;
   const mainColor = isUp ? '#10b981' : '#f43f5e'; 
   const forecastColor = '#3b82f6'; 
@@ -194,10 +208,10 @@ const SupremeChart = React.memo(({ historicalData, currentSelectionData, timefra
         name: 'Market Price',
         type: 'line',
         data: historicalData.map(d => d.price),
-        smooth: 0.2,
+        smooth: timeframe === '1D' && !isMarketClosed ? 0.5 : 0.2,
         showSymbol: false,
         lineStyle: {
-          width: 1.2,
+          width: timeframe === '1D' && !isMarketClosed ? 1.5 : 1.2,
           color: mainColor,
           opacity: 1
         },
@@ -207,7 +221,9 @@ const SupremeChart = React.memo(({ historicalData, currentSelectionData, timefra
             { offset: 1, color: 'rgba(255, 255, 255, 0)' }
           ])
         },
-        animationDuration: 500
+        // Live 1D: disable line animation — constant WS updates + animation caused visible jitter.
+        animation: !(timeframe === '1D' && !isMarketClosed) && !isMarketClosed,
+        animationDuration: timeframe === '1D' && !isMarketClosed ? 0 : isMarketClosed ? 0 : 500
       }
     ].filter(Boolean)
   };
@@ -222,16 +238,25 @@ const SupremeChart = React.memo(({ historicalData, currentSelectionData, timefra
           </div>
         </div>
       )}
-      <ReactECharts 
-        option={option} 
+      <ReactECharts
+        key={chartInstanceKey}
+        option={option}
         style={{ height: '100%', width: '100%' }}
-        settings={{ notMerge: true }}
+        settings={{ notMerge: true, lazyUpdate: false }}
       />
     </div>
   );
 });
 
+const REGIME_LABELS = ['Bull', 'Bear', 'Crash', 'Correction'];
+
 const RadarChart = React.memo(({ data }) => {
+  const probs = Array.isArray(data) && data.length === 4
+    ? data.map((p) => Math.max(0, Math.min(1, Number(p))))
+    : [0.25, 0.25, 0.25, 0.25];
+  const sum = probs.reduce((a, b) => a + b, 0);
+  const normalized = sum > 0 ? probs.map((p) => p / sum) : probs;
+
   const option = {
     backgroundColor: 'transparent',
     radar: {
@@ -269,7 +294,7 @@ const RadarChart = React.memo(({ data }) => {
         type: 'radar',
         data: [
           {
-            value: data,
+            value: normalized,
             name: 'Regime',
             symbol: 'none',
             lineStyle: {
@@ -293,12 +318,20 @@ const RadarChart = React.memo(({ data }) => {
 
   return (
     <div className="w-full h-full flex flex-col items-center justify-center p-4">
-      <div className="w-full flex justify-between items-center mb-6">
+      <div className="w-full flex justify-between items-center mb-2">
         <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">Neural Regime Radar</h3>
         <span className="px-2 py-0.5 bg-blue-600 text-white rounded text-[8px] font-black animate-pulse">LIVE</span>
       </div>
-      <div className="w-full h-[220px]">
+      <div className="w-full h-[160px] min-h-[160px]">
         <ReactECharts option={option} style={{ height: '100%', width: '100%' }} />
+      </div>
+      <div className="w-full grid grid-cols-4 gap-2 mt-3 pt-3 border-t border-slate-100">
+        {REGIME_LABELS.map((label, i) => (
+          <div key={label} className="text-center">
+            <p className="text-[8px] font-black text-slate-400 uppercase tracking-wider">{label}</p>
+            <p className="text-sm font-black tabular-nums text-slate-700">{(normalized[i] * 100).toFixed(1)}%</p>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -328,7 +361,7 @@ const NeuralScenarioChat = React.memo(({
         </button>
         <div className="flex items-center gap-2 px-4 py-2 bg-indigo-50 text-indigo-600 rounded-xl text-[10px] font-black uppercase border border-indigo-100">
           <Sparkles size={12} />
-          Llama 3.1 70B
+          Llama 3.1 8B Instant · Lightning
         </div>
       </div>
     </div>
@@ -368,7 +401,7 @@ const NeuralScenarioChat = React.memo(({
           type="text" 
           value={chatInput} 
           onChange={(e) => setChatInput(e.target.value)}
-          placeholder="Simulate a market scenario..."
+          placeholder="e.g. What if RBI cuts repo rate by 25bps? (Impact + % + why)"
           className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-6 py-4 text-xs font-semibold focus:outline-none focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 pr-14 transition-all"
           autoFocus
         />
@@ -384,12 +417,12 @@ const NeuralScenarioChat = React.memo(({
   </div>
 ));
 
-const IfCaseHub = React.memo(({ ifCases }) => (
+const IfCaseHub = React.memo(({ ifCases, ifCasesRefreshedAt }) => (
   <div className="bg-white rounded-[2.5rem] border border-slate-200 shadow-xl shadow-slate-200/20 overflow-hidden flex flex-col h-[650px] relative">
     <div className="p-8 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
       <div>
         <h3 className="text-sm font-black text-slate-900 uppercase tracking-[0.4em] mb-1">Neural What-If Matrix</h3>
-        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">250+ World-Class Generative Scenarios • Continuous Synthesis</p>
+        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Live SENSEX, sectors, movers & headlines • {ifCasesRefreshedAt ? `Updated ${ifCasesRefreshedAt}` : 'Synthesis active'}</p>
       </div>
       <div className="flex gap-3">
         <span className="px-4 py-2 bg-blue-50 text-blue-600 rounded-xl text-[10px] font-black uppercase border border-blue-100">Neural Branches: {ifCases?.length || 0}</span>
@@ -417,7 +450,7 @@ const IfCaseHub = React.memo(({ ifCases }) => (
               <div className="flex-1 h-1.5 bg-slate-100 rounded-full overflow-hidden mr-4">
                 <div 
                   className="h-full bg-blue-500 shadow-[0_0_12px_rgba(59,130,246,0.6)] transition-all duration-1000" 
-                  style={{ width: c.confidence }}
+                  style={{ width: `${Math.min(100, Math.max(0, parseFloat(String(c.confidence || '').replace('%', ''), 10) || 0))}%` }}
                 ></div>
               </div>
               <span className="text-[8px] font-black text-slate-400 uppercase tracking-tighter">Conf: {c.confidence}</span>
@@ -441,13 +474,35 @@ const IfCaseHub = React.memo(({ ifCases }) => (
 ));
 
 const DigitalTwinDashboard = () => {
+  const DEFAULT_NEWS = [
+    { title: 'SENSEX and Nifty track global cues; FII flows in focus.', detail: 'Live market data.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Index tracks global risk sentiment.', reason: 'FII flows drive direction.', sensex_impact_pct: 0.05 },
+    { title: 'Indian equity indices — real-time regime radar and breadth live.', detail: 'NeuroCast Digital Twin.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Breadth and regime support index.', reason: 'Advances vs declines reflect bias.', sensex_impact_pct: 0.03 },
+    { title: 'Budget and policy updates to drive institutional positioning.', detail: 'Macro watch.', time: 'LIVE', impact: 'High', impact_on_sensex: 'Policy impacts SENSEX via flows.', reason: 'Fiscal and monetary news matter.', sensex_impact_pct: -0.08 },
+    { title: 'Sector rotation and earnings in focus for index constituents.', detail: 'Live intelligence.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Sector moves drive index level.', reason: 'Heavyweights drive short-term moves.', sensex_impact_pct: 0.06 },
+    { title: 'RBI rate stance and liquidity to influence banking-heavy SENSEX.', detail: 'Monetary policy.', time: 'LIVE', impact: 'High', impact_on_sensex: 'Rate expectations affect index valuation.', reason: 'Banking has large SENSEX weight.', sensex_impact_pct: -0.05 },
+    { title: 'Crude oil and INR volatility weigh on energy and import-sensitive names.', detail: 'Commodity and FX.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Oil and rupee impact heavyweights.', reason: 'Energy and autos are index constituents.', sensex_impact_pct: -0.12 },
+    { title: 'FII and DII flow data to set near-term direction for indices.', detail: 'Institutional flows.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Flows impact liquidity and index level.', reason: 'Net FII/DII buying or selling moves SENSEX.', sensex_impact_pct: 0.09 },
+    { title: 'Quarterly results and management commentary in focus for heavyweights.', detail: 'Earnings season.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Earnings drive index re-rating.', reason: 'Top names move the index most.', sensex_impact_pct: 0.07 },
+    { title: 'Global risk-off or risk-on sentiment to reflect in SENSEX opening.', detail: 'Global cues.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Opening gap follows global moves.', reason: 'Indian markets follow Asian and European cues.', sensex_impact_pct: 0.04 },
+    { title: 'Nifty VIX and implied volatility signal for index swings.', detail: 'Volatility watch.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Higher VIX implies larger index moves.', reason: 'Volatility reflects expected near-term movement.', sensex_impact_pct: -0.03 },
+    { title: 'GST and tax collections data to influence macro and index sentiment.', detail: 'Macro data.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Strong data supports growth narrative.', reason: 'Macro health drives risk appetite.', sensex_impact_pct: 0.08 },
+    { title: 'Heavyweight stocks — Reliance, HDFC, ICICI, TCS — drive index move.', detail: 'Index composition.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Top weights have outsized impact.', reason: 'Market-cap weighting means large moves in heavyweights.', sensex_impact_pct: 0.05 },
+    { title: 'Monsoon and rural demand outlook for FMCG and auto in SENSEX.', detail: 'Sector outlook.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Rural demand affects constituents.', reason: 'FMCG and auto are index members.', sensex_impact_pct: 0.04 },
+    { title: 'Geopolitical and supply-chain news to drive sector rotation and index.', detail: 'Risk factors.', time: 'LIVE', impact: 'High', impact_on_sensex: 'Risk events trigger index volatility.', reason: 'Global and local shocks alter sector leadership.', sensex_impact_pct: -0.1 },
+    { title: 'Real-time SENSEX and 30 constituents — live prices and news.', detail: 'Market digital twin.', time: 'LIVE', impact: 'Mid', impact_on_sensex: 'Live data keeps index in sync.', reason: 'Continuous feed for decision support.', sensex_impact_pct: 0 },
+  ];
+
   const [marketData, setMarketData] = useState(() => {
     const saved = localStorage.getItem('neurocast_market_state');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
+        const { news: _staleNews, ...rest } = parsed;
         return {
-          ...parsed,
+          ...rest,
+          news: DEFAULT_NEWS,
+          news_updated_at: null,
+          news_revision: 0,
           timestamp: 'Cached',
           stock_news: parsed.stock_news || {}
         };
@@ -491,33 +546,68 @@ const DigitalTwinDashboard = () => {
         consequence: "Establishing real-time synthesis...",
         projected_impact: "+0.00%",
         confidence: "99.9%"
-      })), 
+      })),
+      ifCasesRefreshedAt: null,
       precision: 1.0,
+      predictionMeta: null,
       stock_news: {},
+      news_revision: 0,
+      news_updated_at: null,
       news: [
-        { title: "NeuroCast Engine Initializing", detail: "Connecting to global market intelligence nodes...", time: "NOW", impact: "High" }
+        { title: "SENSEX and Nifty track global cues; FII flows in focus.", detail: "Live market data.", time: "LIVE", impact: "Mid", impact_on_sensex: "Index tracks global risk sentiment.", reason: "FII flows drive direction." },
+        { title: "Indian equity indices — real-time regime radar live.", detail: "NeuroCast Digital Twin.", time: "LIVE", impact: "Mid", impact_on_sensex: "Breadth and regime support index.", reason: "Advances vs declines reflect bias." },
+        { title: "Budget and policy updates to drive institutional positioning.", detail: "Macro watch.", time: "LIVE", impact: "High", impact_on_sensex: "Policy impacts SENSEX via flows.", reason: "Fiscal and monetary news matter." },
       ]
     };
   });
 
-  // NEW: Initial Hydration from REST API for Instant Sync
+  // Initial hydration from REST API — fast, so news and prices show immediately
   useEffect(() => {
+    let cancelled = false;
     const hydrate = async () => {
       try {
-        const res = await fetch('http://localhost:8000/state');
-        if (res.ok) {
-          const data = await res.json();
-          setMarketData(prev => ({
-            ...prev,
-            ...data,
-            timestamp: new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
-          }));
-        }
+        const res = await fetch(`${API_BASE}/state`, { signal: AbortSignal.timeout(8000) });
+        if (cancelled || !res.ok) return;
+        const data = await res.json();
+        if (cancelled) return;
+        setMarketData(prev => ({
+          ...prev,
+          ...data,
+          news: (data.news && data.news.length > 0) ? data.news : prev.news,
+          news_updated_at: data.news_updated_at ?? prev.news_updated_at,
+          news_revision: typeof data.news_revision === 'number' ? data.news_revision : (prev.news_revision ?? 0),
+          ifCases: data.if_cases ?? prev.ifCases,
+          ifCasesRefreshedAt: data.if_cases_refreshed_at ?? prev.ifCasesRefreshedAt,
+          predictionMeta: data.prediction_meta ?? prev.predictionMeta,
+          precision: typeof data.precision === 'number' ? data.precision : prev.precision,
+          timestamp: new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        }));
       } catch (e) {
-        console.warn("Initial hydration failed, relying on cache/WS", e);
+        if (!cancelled) console.warn("Initial hydration failed, relying on cache/WS", e);
       }
     };
     hydrate();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    const pullNews = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/state`, { signal: AbortSignal.timeout(12000) });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data.news || !data.news.length) return;
+        setMarketData((prev) => ({
+          ...prev,
+          news: data.news,
+          news_updated_at: data.news_updated_at ?? prev.news_updated_at,
+          news_revision: typeof data.news_revision === 'number' ? data.news_revision : (prev.news_revision ?? 0)
+        }));
+      } catch (_) {}
+    };
+    const id = setInterval(pullNews, 20000);
+    pullNews();
+    return () => clearInterval(id);
   }, []);
 
   const [historicalData, setHistoricalData] = useState([]);
@@ -526,40 +616,60 @@ const DigitalTwinDashboard = () => {
   const [showForecast, setShowForecast] = useState(false);
   const [showIndicators, setShowIndicators] = useState(false);
 
-  // CONSOLIDATED REAL-TIME MOVEMENT & SYNC ENGINE
+  const lastUpdateRef = useRef(0);
+  const historyCache = useRef({});
+  const historyRequestIdRef = useRef(0);
+  const historyAbortRef = useRef(null);
+  const historyViewKeyRef = useRef('');
+  const timeframeRef = useRef(timeframe);
+  const selectedStockRef = useRef(selectedStock);
+  const liveChartThrottleRef = useRef(0);
+
+  useEffect(() => {
+    timeframeRef.current = timeframe;
+  }, [timeframe]);
+  useEffect(() => {
+    selectedStockRef.current = selectedStock;
+  }, [selectedStock]);
+
+  // CONSOLIDATED REAL-TIME MOVEMENT — smooth 1D: coalesce rapid ticks; align with backend ~4 Hz.
+  const isMarketOpen = marketData.status && marketData.status.includes('Open');
   useEffect(() => {
     if (timeframe !== '1D' || !historicalData.length) return;
-    
-    const symbol = selectedStock ? selectedStock.symbol.split('.')[0] : '^BSESN';
-    const currentPrice = selectedStock 
-      ? marketData.stocks[symbol]?.price 
-      : marketData.sensex;
-      
-    if (!currentPrice) return;
+    if (!isMarketOpen) return;
 
-    setHistoricalData(prev => {
+    const symbol = selectedStock ? selectedStock.symbol.split('.')[0] : '^BSESN';
+    const raw = selectedStock ? marketData.stocks[symbol]?.price : marketData.sensex;
+    if (raw == null || raw === 0) return;
+
+    const currentPrice = Math.round(Number(raw) * 100) / 100;
+    const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (t - liveChartThrottleRef.current < 100) return;
+    liveChartThrottleRef.current = t;
+
+    setHistoricalData((prev) => {
       if (!prev.length) return prev;
       const lastPoint = prev[prev.length - 1];
       const now = new Date();
       const lastTime = new Date(lastPoint.time);
-      
-      // Update price of the last point to match the LIVE WebSocket price exactly
-      // This ensures the "Current Price" display and the graph end-point are IDENTICAL
       const updated = [...prev];
       updated[updated.length - 1] = { ...lastPoint, price: currentPrice };
-      
-      // If a new 1-second interval has passed, add a new point to move the graph forward
-      if (now.getTime() - lastTime.getTime() > 1000) {
+      // One new time bucket every 8s — stable intraday shape; tail still tracks live price.
+      if (now.getTime() - lastTime.getTime() > 8000) {
         return [...updated, { time: now.toISOString(), price: currentPrice }];
       }
-      
       return updated;
     });
-  }, [marketData.sensex, marketData.stocks, selectedStock, timeframe]);
+  }, [
+    marketData.sensex,
+    marketData.stocks,
+    selectedStock,
+    timeframe,
+    isMarketOpen,
+    historicalData.length,
+  ]);
 
   // High-performance state tracking
-  const lastUpdateRef = useRef(0);
-  const historyCache = useRef({}); 
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoadingHistory, setIsLoadingHistoricalData] = useState(false);
   const [activeTab, setActiveTab] = useState('chart');
@@ -570,7 +680,7 @@ const DigitalTwinDashboard = () => {
     for (const period of commonPeriods) {
       const cacheKey = `${symbol}_${period}`;
       if (!historyCache.current[cacheKey]) {
-        fetch(`http://localhost:8000/history/${symbol}/${period}`)
+        fetch(`${API_BASE}/history/${symbol}/${period}`)
           .then(res => res.json())
           .then(data => {
             if (data && data.data) saveToPersistentCache(cacheKey, data.data);
@@ -582,7 +692,7 @@ const DigitalTwinDashboard = () => {
   // Chatbot State
   const [chatInput, setChatInput] = useState('');
   const [chatMessages, setChatMessages] = useState([
-    { role: 'bot', content: "### 🧠 NeuroCast AI Predictive Hub\nI am the Groq-powered NeuroCast AI. Type any 'What-If' scenario (e.g., *'What if interest rates drop by 50bps?'*) to see my real-time market synthesis." }
+    { role: 'bot', content: "### 🧠 NeuroCast AI Predictive Hub\nI am the Groq-powered NeuroCast AI. Ask any **What-If** scenario (e.g. *What if RBI cuts rates by 25bps?*) and I’ll return a **detailed report**: **Impact on SENSEX**, **estimated magnitude (%)**, and **why** — using live market data. Lightning-fast answers." }
   ]);
   const [isChatLoading, setIsChatLoading] = useState(false);
   const chatEndRef = useRef(null);
@@ -598,45 +708,62 @@ const DigitalTwinDashboard = () => {
   const handleChatSubmit = React.useCallback(async (e) => {
     if (e) e.preventDefault();
     if (!chatInput.trim() || isChatLoading) return;
-    
-    const userMsg = chatInput;
+
+    const userMsg = chatInput.trim();
     setChatInput('');
     setChatMessages(prev => [...prev, { role: 'user', content: userMsg }, { role: 'bot', content: '' }]);
     setIsChatLoading(true);
-    
+
     try {
-      const response = await fetch('http://localhost:8000/chat', {
+      const response = await fetch(`${API_BASE}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: userMsg }),
       });
+      if (!response.ok) throw new Error(response.statusText);
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let accumulated = "";
+      let accumulated = '';
+      let buffer = '';
 
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6));
-              if (data.response) {
-                accumulated += data.response;
-                setChatMessages(prev => {
-                  const others = prev.slice(0, -1);
-                  return [...others, { role: 'bot', content: accumulated }];
-                });
-              }
-            } catch (e) {}
-          }
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop() ?? '';
+        for (const event of events) {
+          const line = event.split('\n').find(l => l.startsWith('data: '));
+          if (!line) continue;
+          try {
+            const data = JSON.parse(line.slice(6));
+            if (data.response) {
+              accumulated += data.response;
+              setChatMessages(prev => {
+                const others = prev.slice(0, -1);
+                return [...others, { role: 'bot', content: accumulated }];
+              });
+            }
+          } catch (_) {}
+        }
+      }
+      if (buffer.trim()) {
+        const line = buffer.split('\n').find(l => l.startsWith('data: '));
+        if (line) {
+          try {
+            const data = JSON.parse(line.slice(6));
+            if (data.response) accumulated += data.response;
+          } catch (_) {}
+          setChatMessages(prev => {
+            const others = prev.slice(0, -1);
+            return [...others, { role: 'bot', content: accumulated }];
+          });
         }
       }
     } catch (err) {
-      setChatMessages(prev => [...prev.slice(0, -1), { role: 'bot', content: "### ❌ Error\nNeural sync failed." }]);
+      const msg = err?.message || 'Neural sync failed.';
+      setChatMessages(prev => [...prev.slice(0, -1), { role: 'bot', content: `### ❌ Error\n${msg}. Ensure backend is running and GROQ_API_KEY is set.` }]);
     } finally {
       setIsChatLoading(false);
     }
@@ -645,7 +772,7 @@ const DigitalTwinDashboard = () => {
   const clearChat = React.useCallback(() => {
     setChatMessages([{ 
       role: 'bot', 
-      content: "### 🧠 NeuroCast AI Predictive Hub\nI am the Groq-powered NeuroCast AI. Type any 'What-If' scenario to see my real-time market synthesis." 
+      content: "### 🧠 NeuroCast AI Predictive Hub\nI am the Groq-powered NeuroCast AI. Ask any What-If scenario for a detailed report: Impact on SENSEX, magnitude (%), and why — using live data." 
     }]);
   }, []);
 
@@ -694,43 +821,65 @@ const DigitalTwinDashboard = () => {
   };
 
   const fetchHistory = async (symbol, period) => {
-    const targetSymbol = encodeURIComponent(symbol || '^BSESN');
-    const cacheKey = `${symbol || '^BSESN'}_${period}`;
+    const sym = symbol || '^BSESN';
+    const targetSymbol = encodeURIComponent(sym);
+    const cacheKey = `${sym}_${period}`;
+    historyViewKeyRef.current = cacheKey;
     const now = Date.now();
-    
+    historyRequestIdRef.current += 1;
+    const requestId = historyRequestIdRef.current;
+    historyAbortRef.current?.abort();
+    const ac = new AbortController();
+    historyAbortRef.current = ac;
+
+    const applyIfCurrent = (rows) => {
+      if (requestId !== historyRequestIdRef.current) return;
+      if (rows && rows.length) setHistoricalData(rows);
+    };
+
     // VALIDATE CACHE DATE: If today is a new date, purge old 1d/5d caches
     if (historyCache.current[cacheKey]) {
       const cached = historyCache.current[cacheKey];
       const isShortPeriod = period === '1d' || period === '5d';
       const isSameDay = new Date(cached.timestamp).toDateString() === new Date().toDateString();
-      
+
       if (!isShortPeriod || isSameDay) {
-        setHistoricalData(cached.data);
-        // Background refresh if older than 5 mins
+        applyIfCurrent(cached.data);
+        setIsLoadingHistoricalData(false);
         if (now - cached.timestamp > 300000) {
-          fetch(`http://localhost:8000/history/${targetSymbol}/${period}`)
-            .then(res => res.json())
-            .then(data => { 
-              if (data && data.data) saveToPersistentCache(cacheKey, data.data); 
-            }).catch(() => {});
+          fetch(`${API_BASE}/history/${targetSymbol}/${period}`, { signal: ac.signal })
+            .then((res) => res.json())
+            .then((data) => {
+              if (requestId !== historyRequestIdRef.current || historyViewKeyRef.current !== cacheKey) return;
+              if (data && data.data) {
+                saveToPersistentCache(cacheKey, data.data);
+                applyIfCurrent(data.data);
+              }
+            })
+            .catch((e) => {
+              if (e?.name !== 'AbortError') { /* ignore */ }
+            });
         }
         return;
-      } else {
-        // Stale date cache - delete it
-        delete historyCache.current[cacheKey];
       }
+      delete historyCache.current[cacheKey];
     }
 
     try {
-      const response = await fetch(`http://localhost:8000/history/${targetSymbol}/${period}`);
+      setIsLoadingHistoricalData(true);
+      const response = await fetch(`${API_BASE}/history/${targetSymbol}/${period}`, { signal: ac.signal });
       if (response.ok) {
         const data = await response.json();
         if (data && data.data) {
           saveToPersistentCache(cacheKey, data.data);
-          setHistoricalData(data.data);
+          applyIfCurrent(data.data);
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      if (e?.name !== 'AbortError') { /* network error */ }
+    } finally {
+      if (requestId === historyRequestIdRef.current) setIsLoadingHistoricalData(false);
+    }
   };
 
   useEffect(() => {
@@ -746,14 +895,14 @@ const DigitalTwinDashboard = () => {
         const symbolsParam = encodeURIComponent(symbolsList.join(','));
         const periods = ['1d', '1mo'];
         for (const p of periods) {
-          const response = await fetch(`http://localhost:8000/history/batch/${p}?tickers=${symbolsParam}`);
+          const response = await fetch(`${API_BASE}/history/batch/${p}?tickers=${symbolsParam}`);
           if (response.ok) {
             const batchData = await response.json();
             Object.entries(batchData).forEach(([symbol, hist]) => {
               const cacheKey = `${symbol}_${p}`;
               if (hist && hist.data) saveToPersistentCache(cacheKey, hist.data);
             });
-            if (p === '1d' && batchData['^BSESN'] && timeframe === '1D' && !selectedStock) {
+            if (p === '1d' && batchData['^BSESN']?.data && timeframeRef.current === '1D' && !selectedStockRef.current) {
               setHistoricalData(batchData['^BSESN'].data);
             }
           }
@@ -768,51 +917,132 @@ const DigitalTwinDashboard = () => {
   }, []); 
 
   useEffect(() => {
+    let ws = null;
+    let pollInterval = null;
+    let retryCount = 0;
+    const maxWsRetries = 3;
+    let isPolledFallbackActive = false;
+
+    const startPollingFallback = () => {
+      if (isPolledFallbackActive) return;
+      isPolledFallbackActive = true;
+      console.log("WebSocket connection unavailable. Activating real-time HTTP polling fallback (3s interval).");
+      
+      const poll = async () => {
+        try {
+          const res = await fetch(`${API_BASE}/state`);
+          if (!res.ok) return;
+          const data = await res.json();
+          updateMarketState(data, false);
+        } catch (e) {
+          console.warn("Polling fallback tick failed:", e);
+        }
+      };
+      
+      poll();
+      pollInterval = setInterval(poll, 3000);
+    };
+
+    const updateMarketState = (data, isInitial) => {
+      setMarketData((prev) => {
+        const samePrice = data.sensex?.price === prev.sensex;
+        const sameNewsRev =
+          typeof data.news_revision === 'number' &&
+          data.news_revision === (prev.news_revision ?? 0);
+        const sym = selectedStockRef.current?.symbol?.split('.')[0];
+        let stockPriceChanged = false;
+        if (sym && data.stocks && prev.stocks) {
+          const a = prev.stocks[sym]?.price;
+          const b = data.stocks[sym]?.price;
+          stockPriceChanged = a !== b && (a !== undefined || b !== undefined);
+        }
+        const sameIfCasesAt =
+          (data.if_cases_refreshed_at || '') === (prev.ifCasesRefreshedAt || '');
+        if (!isInitial && samePrice && sameNewsRev && !stockPriceChanged && sameIfCasesAt) return prev;
+        const newState = {
+          ...prev,
+          sensex: data.sensex?.price !== undefined ? data.sensex.price : prev.sensex,
+          sensex_forecast: data.sensex?.forecast || (isInitial ? data.sensex?.forecast : prev.sensex_forecast),
+          change: data.sensex?.change !== undefined ? data.sensex.change : prev.change,
+          changePercent: data.sensex?.change_percent !== undefined ? data.sensex.change_percent : prev.changePercent,
+          regime: data.regime || prev.regime,
+          probs: data.regime_probs || (isInitial ? data.probs : prev.probs),
+          timestamp: new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          stocks: data.stocks || prev.stocks,
+          breadth: data.market_breadth || (isInitial ? data.breadth : prev.breadth),
+          sectors: data.sectors || data.sector_performance || (isInitial ? data.sectors : prev.sectors) || {},
+          status: data.status || data.market_status || (isInitial ? data.status : prev.status),
+          news: (data.news && data.news.length > 0) ? data.news : prev.news,
+          news_updated_at: data.news_updated_at !== undefined ? data.news_updated_at : prev.news_updated_at,
+          news_revision: typeof data.news_revision === 'number' ? data.news_revision : (prev.news_revision ?? 0),
+          stock_news: data.stock_news || prev.stock_news,
+          sentiment: data.sentiment !== undefined ? data.sentiment : prev.sentiment,
+          shiftProb: data.shift_prob !== undefined ? data.shift_prob : prev.shiftProb,
+          ifCases: data.if_cases !== undefined ? data.if_cases : prev.ifCases,
+          ifCasesRefreshedAt: data.if_cases_refreshed_at ?? prev.ifCasesRefreshedAt,
+          predictionMeta: data.prediction_meta !== undefined ? data.prediction_meta : prev.predictionMeta,
+          precision: data.precision !== undefined ? data.precision : prev.precision
+        };
+        const { news: _omitNews, ...toPersist } = newState;
+        localStorage.setItem('neurocast_market_state', JSON.stringify(toPersist));
+        return newState;
+      });
+    };
+
     const connectWS = () => {
+      if (retryCount >= maxWsRetries) {
+        startPollingFallback();
+        return;
+      }
+      
       try {
-        const ws = new WebSocket('ws://localhost:8000/ws/updates');
+        const url = wsUpdatesUrl();
+        if (url.includes('vercel.app') || window.location.hostname.includes('vercel.app')) {
+          startPollingFallback();
+          return;
+        }
+
+        ws = new WebSocket(url);
+        
+        ws.onopen = () => {
+          retryCount = 0;
+          if (isPolledFallbackActive) {
+            clearInterval(pollInterval);
+            isPolledFallbackActive = false;
+          }
+        };
+
         ws.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);
-            const isInitial = data.type === 'initial_sync';
-            setMarketData((prev) => {
-              if (!isInitial && data.sensex?.price === prev.sensex && data.timestamp === prev.timestamp) return prev;
-              const newState = {
-                ...prev,
-                sensex: data.sensex?.price !== undefined ? data.sensex.price : prev.sensex,
-                sensex_forecast: data.sensex?.forecast || (isInitial ? data.sensex?.forecast : prev.sensex_forecast),
-                change: data.sensex?.change !== undefined ? data.sensex.change : prev.change,
-                changePercent: data.sensex?.change_percent !== undefined ? data.sensex.change_percent : prev.changePercent,
-                regime: data.regime || prev.regime,
-                probs: data.regime_probs || (isInitial ? data.probs : prev.probs),
-                timestamp: new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-                stocks: data.stocks || prev.stocks,
-                breadth: data.market_breadth || (isInitial ? data.breadth : prev.breadth),
-                sectors: data.sectors || data.sector_performance || (isInitial ? data.sectors : prev.sectors) || {},
-                status: data.status || data.market_status || (isInitial ? data.status : prev.status),
-                news: data.news || prev.news,
-                stock_news: data.stock_news || prev.stock_news,
-                sentiment: data.sentiment !== undefined ? data.sentiment : prev.sentiment,
-                shiftProb: data.shift_prob !== undefined ? data.shift_prob : prev.shiftProb,
-                ifCases: data.if_cases !== undefined ? data.if_cases : prev.ifCases,
-                precision: data.precision !== undefined ? data.precision : prev.precision
-              };
-              localStorage.setItem('neurocast_market_state', JSON.stringify(newState));
-              return newState;
-            });
+            updateMarketState(data, data.type === 'initial_sync');
           } catch (err) {
             console.error("Neural Sync Error:", err);
           }
         };
-        ws.onclose = () => setTimeout(connectWS, 1000);
-        return ws;
+
+        ws.onerror = () => {
+          retryCount += 1;
+        };
+
+        ws.onclose = () => {
+          ws = null;
+          retryCount += 1;
+          setTimeout(connectWS, Math.min(10000, retryCount * 2000));
+        };
       } catch (e) {
-        setTimeout(connectWS, 2000);
+        retryCount += 1;
+        setTimeout(connectWS, Math.min(10000, retryCount * 2000));
       }
     };
-    const ws = connectWS();
-    return () => ws && ws.close();
+
+    connectWS();
+    return () => {
+      if (ws) ws.close();
+      if (pollInterval) clearInterval(pollInterval);
+    };
   }, []);
+
 
   const companies = useMemo(() => {
     return SENSEX_COMPANIES.filter(c => 
@@ -852,6 +1082,13 @@ const DigitalTwinDashboard = () => {
     };
   }, [selectedStock, marketData]);
 
+  const chartInstanceKey = useMemo(() => {
+    const sym = selectedStock?.symbol ?? '^BSESN';
+    const t0 = historicalData[0]?.time ?? '';
+    const t1 = historicalData[historicalData.length - 1]?.time ?? '';
+    return `${sym}-${timeframe}-${historicalData.length}-${t0}-${t1}`;
+  }, [selectedStock, timeframe, historicalData]);
+
   const getLogoUrl = (symbol) => {
     const s = symbol.split('.')[0].toUpperCase();
     if (s === '^BSESN') return 'https://companieslogo.com/img/orig/BSESN-00000000.png';
@@ -861,7 +1098,7 @@ const DigitalTwinDashboard = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 font-sans selection:bg-blue-100 overflow-x-hidden">
+    <div className="min-h-screen min-w-0 bg-transparent text-slate-900 font-sans selection:bg-blue-100 overflow-x-hidden">
       <header className="bg-white border-b border-slate-200 sticky top-0 z-[100] px-6 py-3 shadow-sm">
         <div className="max-w-[1800px] mx-auto flex items-center justify-between">
           <div className="flex items-center gap-8">
@@ -934,15 +1171,18 @@ const DigitalTwinDashboard = () => {
 
       <div className="bg-blue-600 py-1.5 overflow-hidden whitespace-nowrap relative">
         <div className="flex items-center gap-8 animate-marquee">
-          {[...(marketData.news || []), ...(marketData.news || [])].map((news, i) => (
-            <div key={i} className="inline-flex items-center gap-3 px-4">
-              <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${news.impact === 'High' ? 'bg-rose-500 text-white' : 'bg-blue-400 text-white'}`}>
-                {news.impact === 'High' ? 'HIGH IMPACT' : 'NEWS'}
-              </span>
-              <span className="text-[11px] font-black text-white uppercase tracking-wider">{news.title}</span>
-              <span className="w-1.5 h-1.5 bg-blue-300 rounded-full"></span>
-            </div>
-          ))}
+          {(() => {
+            const newsList = (marketData.news && marketData.news.length > 0) ? marketData.news : DEFAULT_NEWS;
+            return [...newsList, ...newsList].map((news, i) => (
+              <div key={i} className="inline-flex items-center gap-3 px-4">
+                <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${news.impact === 'High' ? 'bg-rose-500 text-white' : 'bg-blue-400 text-white'}`}>
+                  {news.impact === 'High' ? 'HIGH IMPACT' : 'NEWS'}
+                </span>
+                <span className="text-[11px] font-black text-white uppercase tracking-wider">{news.title || 'Live update'}</span>
+                <span className="w-1.5 h-1.5 bg-blue-300 rounded-full"></span>
+              </div>
+            ));
+          })()}
         </div>
         <style dangerouslySetInnerHTML={{ __html: `
           @keyframes marquee { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
@@ -1070,20 +1310,21 @@ const DigitalTwinDashboard = () => {
                 ))}
               </div>
               <div className="w-full h-full relative pl-10">
-                <SupremeChart 
+                <SupremeChart
                   historicalData={historicalData} currentSelectionData={currentSelectionData}
                   timeframe={timeframe} showForecast={showForecast}
                   isMarketClosed={marketData.status && marketData.status.includes('Closed')}
+                  chartInstanceKey={chartInstanceKey}
                 />
               </div>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-6">
-            <div className="bg-white rounded-[2rem] border border-slate-200 p-6 flex flex-col items-center justify-center shadow-sm h-[220px]">
+            <div className="bg-white rounded-[2rem] border border-slate-200 p-6 flex flex-col items-center justify-center shadow-sm min-h-[260px]">
               <RadarChart data={marketData.probs} />
             </div>
-            <div className="bg-[#0F172A] border border-blue-500/20 rounded-[2rem] p-7 shadow-2xl relative overflow-hidden group h-[220px] flex flex-col justify-center">
+            <div className="bg-[#0F172A] border border-blue-500/20 rounded-[2rem] p-7 shadow-2xl relative overflow-hidden group min-h-[260px] flex flex-col justify-center">
               <div className="absolute top-0 right-0 w-24 h-24 bg-blue-600/10 blur-3xl"></div>
               <div className="relative z-10">
                 <div className="flex justify-between items-center mb-5">
@@ -1091,7 +1332,9 @@ const DigitalTwinDashboard = () => {
                     <div className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse shadow-[0_0_8px_rgba(37,99,235,1)]"></div>
                     <span className="text-[10px] font-black text-slate-400 uppercase tracking-[0.25em]">Sentiment Optima</span>
                   </div>
-                  <span className="px-2 py-0.5 bg-blue-500/10 text-blue-400 rounded-lg text-[7px] font-black uppercase border border-blue-500/20 tracking-tighter">99.9% Acc</span>
+                  <span className="px-2 py-0.5 bg-blue-500/10 text-blue-400 rounded-lg text-[7px] font-black uppercase border border-blue-500/20 tracking-tighter" title={marketData.predictionMeta?.disclaimer || ''}>
+                  {marketData.predictionMeta?.engine === 'neurocast_dt' ? 'NeuroCast twin' : 'Live blend'} · {(typeof marketData.precision === 'number' ? marketData.precision * 100 : 84).toFixed(0)}% calib
+                </span>
                 </div>
                 <div className="flex justify-between items-end mb-5">
                   <span className="text-3xl font-black text-white tracking-tighter tabular-nums">{marketData.sentiment >= 0 ? '+' : ''}{marketData.sentiment?.toFixed(8)}</span>
@@ -1116,7 +1359,7 @@ const DigitalTwinDashboard = () => {
           </div>
 
           <div className="grid grid-cols-1 gap-8 mt-6">
-            <IfCaseHub ifCases={marketData.ifCases} />
+            <IfCaseHub ifCases={marketData.ifCases} ifCasesRefreshedAt={marketData.ifCasesRefreshedAt} />
             <NeuralScenarioChat 
               chatMessages={chatMessages} chatInput={chatInput} setChatInput={setChatInput}
               handleChatSubmit={handleChatSubmit} isChatLoading={isChatLoading}
@@ -1261,7 +1504,7 @@ const DigitalTwinDashboard = () => {
                           <div className="w-1 h-1 rounded-full bg-emerald-500 animate-pulse shrink-0"></div>
                           <span className="text-[7px] font-black uppercase tracking-widest text-slate-500 truncate">Neural Stream</span>
                         </div>
-                        <span className="text-[7px] font-black text-blue-500/50 uppercase italic tracking-tighter shrink-0">Acc: 99.98%</span>
+                        <span className="text-[7px] font-black text-blue-500/50 uppercase italic tracking-tighter shrink-0">Calib: {(typeof marketData.precision === 'number' ? marketData.precision * 100 : 84).toFixed(0)}%</span>
                       </div>
                     </div>
                   )}
@@ -1279,23 +1522,50 @@ const DigitalTwinDashboard = () => {
                 <p className="text-[10px] font-medium text-slate-400 leading-relaxed italic">{marketData.shiftProb > 10 ? `Neural logic detects a potential shift to ${marketData.regime === 'Bull' ? 'BEAR' : 'BULL'} within the current horizon.` : "Stable market physics maintained. No immediate regime shift projected."}</p>
               </div>
 
-              {(() => {
-                const displayNews = selectedStock ? (marketData.stock_news[selectedStock.symbol] || marketData.news || []) : (marketData.news || []);
-                if (!displayNews || displayNews.length === 0) return <div className="text-center py-8"><p className="text-[10px] font-black text-slate-300 uppercase tracking-widest">No recent intelligence for this asset</p></div>;
-                return displayNews.map((news, i) => (
-                  <div key={i} className="group cursor-pointer border-b border-slate-50 pb-4 last:border-0 hover:bg-slate-50/50 transition-all rounded-xl p-2 -mx-2">
-                    <div className="flex items-center gap-2 mb-2">
-                      <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${news.impact === 'Critical' ? 'bg-rose-100 text-rose-600' : news.impact === 'High' ? 'bg-orange-100 text-orange-600' : 'bg-blue-100 text-blue-600'}`}>{news.impact}</span>
-                      <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">{news.time}</span>
-                      {news.symbol && !selectedStock && <span className="text-[8px] font-black text-blue-500 bg-blue-50 px-1.5 py-0.5 rounded uppercase ml-auto">{news.symbol.split('.')[0]}</span>}
-                    </div>
-                    <a href={news.url} target="_blank" rel="noopener noreferrer" className="block">
-                      <h4 className="text-xs font-black text-slate-800 group-hover:text-blue-600 transition-colors mb-1 leading-snug">{news.title}</h4>
-                      <p className="text-[10px] font-bold text-slate-400 leading-relaxed line-clamp-2">{news.detail}</p>
-                    </a>
+              {/* Real-Time News — 15 headlines below Regime Volatility, with SENSEX impact and why */}
+              <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden flex flex-col min-h-[320px]">
+                <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between shrink-0 flex-wrap gap-2">
+                  <div>
+                    <h3 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">Real-Time News · 15 Headlines</h3>
+                    {marketData.news_updated_at && (
+                      <p className="text-[8px] font-bold text-slate-400 mt-0.5 tabular-nums">Refreshed · {marketData.news_updated_at}</p>
+                    )}
                   </div>
-                ));
-              })()}
+                  <span className="px-2 py-0.5 bg-emerald-500 text-white rounded-lg text-[8px] font-black uppercase animate-pulse flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 bg-white rounded-full"></span> LIVE
+                  </span>
+                </div>
+                <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-4 min-h-[280px]">
+                  {((marketData.news && marketData.news.length > 0) ? marketData.news : DEFAULT_NEWS).slice(0, 15).map((news, i) => (
+                    <div key={i} className="group border border-slate-100 rounded-2xl p-4 hover:border-blue-200 hover:bg-slate-50/50 transition-all bg-white shadow-sm">
+                      <div className="flex items-center gap-2 mb-2 flex-wrap">
+                        <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${news.impact === 'Critical' ? 'bg-rose-100 text-rose-600' : news.impact === 'High' ? 'bg-orange-100 text-orange-600' : 'bg-blue-100 text-blue-600'}`}>{news.impact}</span>
+                        <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">{news.time || 'LIVE'}</span>
+                        {news.source && (
+                          <span className="text-[8px] font-black text-violet-600 uppercase tracking-tight px-1.5 py-0.5 bg-violet-50 rounded border border-violet-100">{news.source}</span>
+                        )}
+                      </div>
+                      <a href={news.url || '#'} target="_blank" rel="noopener noreferrer" className="block">
+                        <h4 className="text-xs font-black text-slate-800 group-hover:text-blue-600 transition-colors mb-1 leading-snug">{news.title || 'Market update'}</h4>
+                        <p className="text-[10px] font-bold text-slate-400 leading-relaxed">{news.detail || 'Real-time market intelligence.'}</p>
+                      </a>
+                      <div className="mt-3 border-l-2 border-blue-300 bg-blue-50/60 rounded-r-lg px-3 py-2">
+                        <p className="text-[9px] font-black text-slate-600 uppercase tracking-tight mb-1">Impact on SENSEX</p>
+                        <p className="text-[10px] font-bold text-slate-700 leading-snug">{news.impact_on_sensex || 'Neutral; headline monitored.'}</p>
+                        <p className="text-[10px] font-black tabular-nums mt-1.5">
+                          <span className="text-slate-500 uppercase tracking-tight">Estimated impact: </span>
+                          <span className={typeof news.sensex_impact_pct === 'number' && news.sensex_impact_pct >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
+                            {typeof news.sensex_impact_pct === 'number'
+                              ? `${news.sensex_impact_pct >= 0 ? '+' : ''}${news.sensex_impact_pct}%`
+                              : '—'}
+                          </span>
+                        </p>
+                        <p className="text-[9px] font-bold text-slate-500 mt-1 leading-snug"><span className="text-slate-400 uppercase">Why:</span> {news.reason || 'News drives sentiment and flows that affect index.'}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         </aside>

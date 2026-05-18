@@ -25,13 +25,14 @@ class NeuroCastDT(nn.Module):
             nn.ReLU(),
             nn.Linear(256, 1) # Outputs predicted next-step return
         )
-    def forward(self, x_lob, x_macro, x_price=None):
-        # ... existing forward pass ...
+    def forward(self, x_lob, x_macro=None, x_price=None, z_macro_override=None):
         z_micro = self.micro_encoder(x_lob)
-        if self.macro_encoder.model:
+        if z_macro_override is not None:
+            z_macro = z_macro_override
+        elif getattr(self.macro_encoder, "model", None) is not None:
             z_macro = self.macro_encoder.get_latent_representation(x_macro)
         else:
-            z_macro = torch.randn(x_lob.shape[0], 128).to(x_lob.device)
+            z_macro = torch.randn(x_lob.shape[0], 128, device=x_lob.device, dtype=x_lob.dtype)
         z_twin = self.fusion(z_micro, z_macro)
         r_emb, r_probs = self.regime_encoder(z_twin)
         

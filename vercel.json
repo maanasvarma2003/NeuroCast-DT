@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "api/index.py",
+      "use": "@vercel/python"
+    },
+    {
+      "src": "neurocast_dt/dashboard/package.json",
+      "use": "@vercel/static-build",
+      "config": {
+        "distDir": "dist"
+      }
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/state",
+      "destination": "api/index.py"
+    },
+    {
+      "source": "/history/:path*",
+      "destination": "api/index.py"
+    },
+    {
+      "source": "/chat",
+      "destination": "api/index.py"
+    },
+    {
+      "source": "/ws/:path*",
+      "destination": "api/index.py"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "neurocast_dt/dashboard/$1"
+    }
+  ]
+}
